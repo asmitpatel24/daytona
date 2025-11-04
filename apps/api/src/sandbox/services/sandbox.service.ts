@@ -1229,13 +1229,23 @@ export class SandboxService {
       throw new BadRequestError('Sandbox is not in a valid state to be updated')
     }
 
+    // Save the original state and desiredState before modifying them
+    const originalState = sandbox.state
+    const originalDesiredState = sandbox.desiredState
+
     sandbox.state = newState
     //  we need to update the desired state to match the new state
     const desiredState = this.getExpectedDesiredStateForState(newState)
     if (desiredState) {
       sandbox.desiredState = desiredState
     }
-    await this.sandboxRepository.saveWhere(sandbox, { pending: false, state: sandbox.state })
+
+    // Use the original state and desiredState as the where condition to ensure we're not overwriting
+    // changes made by another operation. This ensures we're updating from the state we loaded.
+    await this.sandboxRepository.saveWhere(sandbox, {
+      state: originalState,
+      desiredState: originalDesiredState,
+    })
   }
 
   @OnEvent(WarmPoolEvents.TOPUP_REQUESTED)

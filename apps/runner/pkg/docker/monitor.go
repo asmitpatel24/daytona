@@ -13,17 +13,25 @@ import (
 	"github.com/docker/docker/api/types/events"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/client"
+
 	log "github.com/sirupsen/logrus"
 )
+
+type MonitorOptions struct {
+	OnStartEvent   func(containerName string)
+	OnStopEvent    func(containerName string)
+	OnDestroyEvent func(containerName string)
+}
 
 type DockerMonitor struct {
 	apiClient       client.APIClient
 	ctx             context.Context
 	cancel          context.CancelFunc
 	netRulesManager *netrules.NetRulesManager
+	opts            MonitorOptions
 }
 
-func NewDockerMonitor(apiClient client.APIClient, netRulesManager *netrules.NetRulesManager) *DockerMonitor {
+func NewDockerMonitor(apiClient client.APIClient, netRulesManager *netrules.NetRulesManager, opts MonitorOptions) *DockerMonitor {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	return &DockerMonitor{
@@ -31,6 +39,7 @@ func NewDockerMonitor(apiClient client.APIClient, netRulesManager *netrules.NetR
 		ctx:             ctx,
 		cancel:          cancel,
 		netRulesManager: netRulesManager,
+		opts:            opts,
 	}
 }
 
@@ -132,19 +141,28 @@ func (dm *DockerMonitor) handleContainerEvent(event events.Message) {
 	containerID := event.Actor.ID
 	action := event.Action
 
+	ct, err := dm.apiClient.ContainerInspect(dm.ctx, containerID)
+	if err != nil {
+		log.Errorf("Error inspecting container: %v", err)
+		return
+	}
+
+	containerName := strings.TrimPrefix(ct.Name, "/")
+
 	switch action {
 	case "start":
-		ct, err := dm.apiClient.ContainerInspect(dm.ctx, containerID)
-		if err != nil {
-			log.Errorf("Error inspecting container: %v", err)
-			return
-		}
 		shortContainerID := containerID[:12]
 		err = dm.netRulesManager.AssignNetworkRules(shortContainerID, ct.NetworkSettings.IPAddress)
 		if err != nil {
 			log.Errorf("Error assigning network rules: %v", err)
 		}
+		if dm.opts.OnStartEvent != nil {
+			go dm.opts.OnStartEvent(containerName)
+		}
 	case "stop":
+		if dm.opts.OnStopEvent != nil {
+			go dm.opts.OnStopEvent(containerName)
+		}
 	case "kill":
 		shortContainerID := containerID[:12]
 		err := dm.netRulesManager.UnassignNetworkRules(shortContainerID)
@@ -160,6 +178,9 @@ func (dm *DockerMonitor) handleContainerEvent(event events.Message) {
 		err := dm.netRulesManager.DeleteNetworkRules(shortContainerID)
 		if err != nil {
 			log.Errorf("Error deleting network rules: %v", err)
+		}
+		if dm.opts.OnDestroyEvent != nil {
+			go dm.opts.OnDestroyEvent(containerName)
 		}
 	}
 }
